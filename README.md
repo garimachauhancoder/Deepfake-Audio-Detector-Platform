@@ -1,154 +1,149 @@
-# Identity Shield — Multi-Branch Speech Deepfake Detection Platform
+# Identity Shield: Deepfake Audio Detection Platform
 
-**Academic Context**: MCA Dissertation  
-**Department**: Department of Computer Science and Engineering  
-**Institution**: The NorthCap University, Gurugram  
-**Author**: Garima Chauhan (Roll No: 25MCA020)  
-**Title**: *"Deepfake Audio Detector: Sensitivity and Fusion of Acoustic, Phonetic, and Semantic Features Under Communication Channel Transformations"*  
-**Benchmark**: ASVspoof 2021 Logical Access (LA) Multi-Codec Benchmark (`none`, `opus`, `gsm`, `pstn`, `g722`, `alaw`, `ulaw`)
+An academic Streamlit application for screening speech recordings for audio patterns associated with synthetic or manipulated speech.
 
----
+## Project context
 
-## 1. System Overview & Evidence Taxonomy
+- **Dissertation:** Deepfake Audio Detector: Sensitivity and Fusion of Acoustic, Phonetic, and Semantic Features Under Communication Channel Transformations
+- **Department:** Computer Science and Engineering, The NorthCap University, Gurugram
+- **Benchmark model:** ASVspoof 2021 Logical Access (LA)
+- **Model:** HuBERT-derived features and a saved scikit-learn MLP classifier
 
-`Identity Shield` is an operational cyber-forensic platform for detecting synthetic voice cloning attacks, replay spoofs, and neural text-to-speech (TTS) vocoder artifacts. The system is designed according to a **three-level evidence taxonomy** coupled with a **cross-view consistency framework**:
+## What the result means
 
-```
-                                  [ Input Audio: 16 kHz Mono, 4.0s (64,000 samples) ]
-                                                            │
-                     ┌──────────────────────────────────────┼──────────────────────────────────────┐
-                     ▼                                      ▼                                      ▼
-             [ Acoustic View ]                      [ Phonetic View ]                     [ Semantic View ]
-       ┌─────────────────────────────┐        ┌───────────────────────────┐         ┌───────────────────────────┐
-       │ Handcrafted: 62 dims        │        │ HuBERT Hidden Layer 6:    │         │ HuBERT Hidden Layer 12:   │
-       │ - 20 MFCC means             │        │ - Temporal mean: 768 dims │         │ - Temporal mean: 768 dims │
-       │ - 20 MFCC stds              │        │                           │         └─────────────┬─────────────┘
-       │ - 20 Delta-MFCC means       │        │ Co-Articulation Cue:      │                       │
-       │ - 1 Spectral Centroid mean  │        │ - Frame-to-frame L2 norm  │                       │
-       │ - 1 RMS Energy std          │        │   transition std (1 dim)  │                       │
-       │                             │        └─────────────┬─────────────┘                       │
-       │ HuBERT Hidden Layer 2:      │                      │                                     │
-       │ - Temporal mean: 768 dims   │                      │                                     │
-       └──────────────┬──────────────┘                      │                                     │
-                      │ (830 dims)                          │ (769 dims)                          │ (768 dims)
-                      └──────────────────────────────┬──────┴─────────────────────────────────────┘
-                                                     ▼
-                                     [ Cross-View Cosine Consistency ]
-                                      - cos(Acoustic, Phonetic) (1 dim)
-                                      - cos(Phonetic, Semantic) (1 dim)
-                                      - cos(Acoustic, Semantic) (1 dim)
-                                                     │
-                                                     ▼
-                                [ 2,370-Dimensional Fused Feature Vector ]
-                                                     │
-                                      [ Fitted StandardScaler ]
-                                                     │
-                                  [ Multi-Layer Perceptron (MLP) ]
-                                                     │
-                 ┌───────────────────────────────────┼───────────────────────────────────┐
-                 ▼                                   ▼                                   ▼
-        [ Acoustic Branch ]                 [ Phonetic Branch ]                 [ Semantic Branch ]
-         Slice [0:830]                       Slice [830:1599]                    Slice [1599:2367]
-                 └───────────────────────────────────┬───────────────────────────────────┘
-                                                     ▼
-                                [ Fused Ensemble Decision: Real vs Fake ]
-```
+The result is a **model prediction**, not proof that a recording is real or fake. The saved model was trained on ASVspoof 2021 LA audio. WhatsApp, phone-call, compressed, and live microphone recordings can differ from that training data and can still be misclassified. The channel-aware weighting described below is a heuristic and has not been calibrated against a labeled call-recording dataset.
 
----
+The app does not verify a speaker's identity. Waveform, spectrogram, and feature plots are visual aids; they do not confirm a splice, speaker match, or authenticity.
 
-## 2. Directory Structure
+## Supported audio inputs
 
-```
-Deepfake Audio Detection Platform/
-├── app.py                                # Main Streamlit Cyber-Forensic Console
-├── requirements.txt                      # Project dependency specification
-├── run_app.bat                           # 1-Click Windows Batch Launcher
-├── run_app.ps1                           # PowerShell Launcher
-├── deepfake_detector_asvspoof2021.pkl     # Pre-trained Joblib Model & Scaler Bundle (Root)
-├── models/
-│   └── deepfake_detector_asvspoof2021.pkl # Canonical Pre-trained Model Bundle
-├── modules/
-│   ├── __init__.py
-│   ├── preprocessing.py                  # 16kHz resampling, 4.0s pad/trunc, demo generation
-│   ├── features.py                       # Cached HuBERT loader & 2,370-dim multi-view feature extractor
-│   ├── inference.py                      # Multi-branch probability scoring & decision engine
-│   └── visualizations.py                 # Dark forensic Matplotlib figures (Waveform, Mel-Spec, Consistency)
-├── demo_samples/
-│   ├── case_v0884_deepfake.wav           # Deepfake attack demonstration clip
-│   └── case_v0912_bonafide.wav           # Bonafide human voice demonstration clip
-├── notebooks/
-│   └── Deepfake_Audio_Detection.ipynb    # Jupyter Training & Benchmark Analysis Notebook
-└── .streamlit/
-    └── config.toml                       # Streamlit server & dark theme configuration
+The upload control accepts:
+
+`wav`, `mp3`, `ogg`, `m4a`, `flac`, `aac`, `amr`, `3gp`, `opus`, `mp4`, `wma`, and `webm`.
+
+The app first tries SoundFile. If SoundFile cannot decode a file, it uses the FFmpeg binary supplied by `imageio-ffmpeg`. For MP4 and 3GP containers, the first audio stream is selected and video is discarded. Install dependencies from `requirements.txt` to enable this fallback.
+
+## Audio preprocessing
+
+Uploads and browser microphone recordings use the same preprocessing path:
+
+1. Decode and resample to **16,000 Hz**, mono, `float32`.
+2. Remove DC offset by subtracting the waveform mean.
+3. Trim leading and trailing silence with `librosa.effects.trim(top_db=25)`.
+4. Peak-normalize when the peak amplitude exceeds `1e-6`.
+5. Reject silent or trimmed audio shorter than **0.5 seconds** with: `Recording too short or silent - please speak for 2-4 seconds.`
+6. Keep the full normalized recording for analysis. The app does not discard everything after the first four seconds.
+
+The model was trained using four-second inputs. The app creates four-second windows from longer recordings, ignores windows with very little signal activity, and analyzes up to 30 windows sampled across the recording. A final overlapping window may be included to cover a useful tail. It averages window scores for the displayed result. Shorter recordings are zero-padded to one four-second input after the minimum-duration check.
+
+## Features and scoring
+
+Each four-second window produces a 2,370-dimensional feature vector:
+
+- **Acoustic:** 62 handcrafted spectral/MFCC features plus 768 HuBERT Layer 2 features (830 total).
+- **Phonetic:** 768 HuBERT Layer 6 features plus one transition-flux feature (769 total).
+- **Semantic:** 768 HuBERT Layer 12 features.
+- **Cross-view consistency:** Three pairwise cosine similarities.
+
+The UI shows Fake and Real scores and the Acoustic, Phonetic, and Semantic fake scores. These classifier scores are not guaranteed probabilities of authenticity.
+
+### Demo clips
+
+Academic demo clips use the saved combined classifier's `prob_fake` score:
+
+- `prob_fake >= 0.50` -> **FAKE**
+- `prob_fake < 0.50` -> **REAL**
+
+### Uploaded and live recordings
+
+Uploads and microphone recordings use this channel-aware weighted score for each window:
+
+```text
+fake score = 0.70 * acoustic fake score
+           + 0.15 * phonetic fake score
+           + 0.15 * semantic fake score
 ```
 
----
+The app averages those window-level scores and applies the same 50% decision threshold. Acoustic features receive more weight because call codecs and recording channels can shift phonetic and semantic scores. This may reduce some false alarms, but it can also miss fakes. The weights have not been validated on a representative labeled call-recording dataset.
 
-## 3. Quickstart & Installation
+## Run the app on Windows
 
-### Option A: Using Pre-Configured Virtual Environment (`.venv`)
-The dedicated Python 3.12 virtual environment is pre-installed in `.venv`.
+The saved model was serialized with **scikit-learn 1.6.1**. Keep that version when loading the model; `requirements.txt` pins it.
 
-Simply run:
-```cmd
-run_app.bat
+### Create or rebuild the virtual environment
+
+If `.venv` is missing or a package installation left it incomplete, close the running Streamlit app and rebuild the environment. In PowerShell, from the project directory:
+
+```powershell
+Remove-Item -Recurse -Force .venv
+uv venv .venv --python 3.12
+uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 ```
-or in PowerShell:
+
+Alternatively, use `python -m venv .venv`, activate `.venv\Scripts\Activate.ps1`, then run `python -m pip install -r requirements.txt`.
+
+Launch with either:
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run app.py
+```
+
+or:
+
 ```powershell
 .\run_app.ps1
 ```
 
-### Option B: Manual Setup
-```bash
-# 1. Create a Python 3.12 virtual environment
-uv venv .venv --python 3.12
-# or: python -m venv .venv
+The batch launcher is also available as `run_app.bat`. Streamlit serves the app at `http://localhost:8501` by default.
 
-# 2. Activate environment
-# On Windows:
-.venv\Scripts\activate
+The first run may need network access to download `facebook/hubert-base-ls960` from Hugging Face. The app also needs the saved detector bundle, normally at:
 
-# 3. Install dependencies
-uv pip install -r requirements.txt
-# or: pip install -r requirements.txt
-
-# 4. Launch Application
-streamlit run app.py
+```text
+models/deepfake_detector_asvspoof2021.pkl
 ```
 
-The application will start at `http://localhost:8501`.
+The loader checks a few alternate project-relative locations. If the bundle is missing or invalid, the app reports that no model result is available; the heuristic fallback is not treated as a real/fake prediction.
 
----
+## Using the app
 
-## 4. Cyber-Forensic Console UI Features
+1. Open **Upload Audio File** or **Live Microphone Recording**.
+2. Upload a supported recording or record a short voice sample.
+3. Select **Analyze Uploaded File** or **Analyze Microphone Capture**.
+4. Read the main Fake/Real score, the three branch scores, and the number of analysis windows.
+5. Use **Fast Academic Demo Clips** to inspect the benchmark demonstrations.
 
-The interface matches the **Identity Shield** forensic cyber-security console layout:
+The exported JSON evidence package includes the verdict, scores, scoring mode, branch breakdown, and feature metadata.
 
-1. **Top Header Bar**:
-   - Identity Shield branding with case breadcrumbs (`Cases / Case #V-0884 / Voice Analysis`).
-   - Academic credit: *Garima Chauhan (25MCA020) • The NorthCap University*.
+## Repository layout
 
-2. **Forensic Evidence Ingestion Panel**:
-   - **Fast Academic Demo Clips**: 1-click loading of benchmark Case #V-0884 (Deepfake clone) or Case #V-0912 (Bonafide human speech).
-   - **Upload Audio File**: Supports `.wav`, `.flac`, `.mp3`, and `.ogg` files.
-   - **Live Microphone Recording**: Test your own voice in real-time.
+```text
+app.py                    Streamlit user interface and analysis workflow
+modules/preprocessing.py  Audio decoding, FFmpeg fallback, and normalization
+modules/features.py       HuBERT feature extraction and full-recording windowing
+modules/inference.py      Fused and channel-aware scoring and verdict logic
+modules/visualizations.py Waveform, spectrogram, and feature plots
+models/                   Saved detector model bundle
+demo_samples/             Bundled academic demonstration recordings
+test_samples/             Verification recordings, including a WhatsApp OGG sample
+notebooks/                Model training and benchmark analysis
+requirements.txt           Dependencies and model-compatible scikit-learn pin
+run_app.ps1                PowerShell launcher
+run_app.bat                Windows batch launcher
+```
 
-3. **Left Column (Signal & Spectral Forensics)**:
-   - **Submitted Audio Card**: Displays filename, sample rate, duration, interactive `st.audio` player, and dark teal waveform with highlighted `ANOMALY` (amber) and `SPLICE` (red) vertical markers located from peak Layer-6 frame transition flux.
-   - **Mel-Spectrogram Card**: 0–8000 Hz Mel-spectrogram rendered with custom linear segmented colormap (`#0b1116` → `#102a38` → `#1f6f78` → `#64b6ac` → `#e2e8f0`) annotated with dashed `TEMPORAL BREAK` indicator.
-   - **Forensic Metadata Card**: Structured table of Submission name, Anomaly timestamps, Principal identity, Model architecture, and Cross-view Cosine similarities.
+## Verification utility
 
-4. **Right Column (Consistency & Branch-Level Decisions)**:
-   - **1:1 Voiceprint & Consistency Verification Card**:
-     - *Voiceprint Comparison*: Frame-by-frame harmonic curve compared against Bonafide reference profile with shaded amber divergence area.
-     - *Similarity Score*: Big score percentage, horizontal threshold meter (85.0% threshold), and status badges (`BELOW THRESHOLD`, `BREAK CONFIRMED`).
-   - **Anti-Spoofing Multi-Branch Analysis Card**:
-     - *Acoustic Branch (MFCC + Spectral + HuBERT L2)*: `DETECTED 100%` or `CLEAN`.
-     - *Phonetic Branch (HuBERT L6 + Co-Articulation)*: `DETECTED 100%` or `CLEAN`.
-     - *Semantic Branch (HuBERT L12 + Cosine)*: `DETECTED 100%` or `CLEAN`.
+`verify_platform.py` runs the saved model over its listed local samples and prints each expected label beside the model result. It is a diagnostic, not a guarantee of performance on new call-recording sources. Run it from the project directory after installing dependencies:
 
-5. **Bottom Action & Verdict Bar**:
-   - `[ 🎧 Review Mode ]` button.
-   - **Final Verdict Banner**: High-contrast alert banner (Crimson Red for `⚠️ Voice Cloning Detected — 100%`, Emerald Teal for `✅ Authentic Bonafide Voice`).
-   - **`✓ Evidence-Ready — Export Pack`**: Streamlit download button generating a structured JSON evidence file with complete mathematical parameters, timestamps, branch scores, and academic metadata.
+```powershell
+.\.venv\Scripts\python.exe verify_platform.py
+```
 
+## Troubleshooting
+
+- **Unsupported audio or decode error:** Confirm the file has an audio track and install dependencies so `imageio-ffmpeg` is available. MP4/3GP video is ignored; the first audio stream is decoded.
+- **Short or silent recording warning:** Record speech for 2-4 seconds with a clear signal.
+- **No model result:** Confirm the detector bundle exists under `models/` and can be loaded.
+- **Model load or scikit-learn warning:** Rebuild the virtual environment using the pinned `scikit-learn==1.6.1` dependency. Do not update scikit-learn independently while this saved model is in use.
+- **Old helper import after code changes:** Refresh the Streamlit page. The app reloads stale cached feature/inference modules when newer helpers are required; if it still fails, stop and relaunch Streamlit.
+- **Unexpected call or microphone classification:** Compare the three branch scores and remember the call/mic weighting is a heuristic. Reliable performance for these sources requires labeled real and synthetic call recordings, followed by calibration and evaluation on separate recordings.
